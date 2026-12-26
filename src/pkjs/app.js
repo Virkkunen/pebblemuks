@@ -15,7 +15,8 @@
 //   alert  {k, n: room name} a new mention arrived
 // Watch -> phone:
 //   hi {in: inbox bytes, all, off}, open {k}, close {}, older {k},
-//   read {k, force}, send {k, text}, react {k, i, key}, rooms {all, off},
+//   read {k, force}, send {k, text, re: rowid to reply to}, react {k, i, key},
+//   rooms {all, off},
 //   k {SEQ} acknowledges a phone message
 
 var Settings = require("./settings");
@@ -286,11 +287,26 @@ function createApp(env) {
 
   // ---- open room timeline -------------------------------------------------
 
+  // Finds an event of the open room by event ID: loaded timeline events and
+  // the reply targets gomuks sends along with a page (related_events).
+  function lookupEvent(eventId) {
+    if (!open || !eventId) return null;
+    var row = open.rowByEventId[eventId];
+    if (row !== undefined && open.events[row]) return open.events[row].event;
+    var keys = Object.keys(open.related);
+    for (var i = 0; i < keys.length; i++) {
+      var evt = open.related[keys[i]];
+      if (evt && evt.event_id === eventId) return evt;
+    }
+    return null;
+  }
+
   function convertContext() {
     return {
       ownUserId: store.ownUserId,
       names: open ? open.names : {},
       related: open ? open.related : {},
+      lookup: lookupEvent,
       now: now(),
     };
   }
@@ -617,7 +633,28 @@ function createApp(env) {
     return false;
   }
 
-  function sendText(k, text) {
+  // Rich reply fields for a reply to event `rowid`, built like gomuks web's
+  // composer: m.in_reply_to, the replied-to sender in m.mentions, and the
+  // thread relation when the target is in a thread. Returns null when the
+  // target can't be replied to (not loaded, or not sent yet).
+  function replyFields(rowid) {
+    var meta = open && open.events[rowid];
+    var target = meta && meta.event;
+    if (!target || !meta.eventId || meta.eventId.charAt(0) !== "$") return null;
+    var relatesTo = { "m.in_reply_to": { event_id: meta.eventId } };
+    var root = timeline.threadRoot(target);
+    if (root) {
+      relatesTo.rel_type = "m.thread";
+      relatesTo.event_id = root;
+      relatesTo.is_falling_back = true;
+    }
+    var mentions = { user_ids: [] };
+    if (target.sender && target.sender !== store.ownUserId && !root) mentions.user_ids.push(target.sender);
+    return { relates_to: relatesTo, mentions: mentions };
+  }
+
+  // Sends `text`; with `replyTo` (an event rowid) as a reply to that message.
+  function sendText(k, text, replyTo) {
     var roomId = roomFor(k);
     text = String(text || "").trim();
     if (!roomId || !text) {
@@ -625,7 +662,17 @@ function createApp(env) {
       return;
     }
     if (!requireOnline("send")) return;
-    client.request("send_message", { room_id: roomId, text: text }).then(function (evt) {
+    var params = { room_id: roomId, text: text };
+    if (replyTo !== undefined && replyTo !== null) {
+      var fields = open && open.roomId === roomId ? replyFields(replyTo) : null;
+      if (!fields) {
+        reply("send", false, "Can't reply to that message");
+        return;
+      }
+      params.relates_to = fields.relates_to;
+      params.mentions = fields.mentions;
+    }
+    client.request("send_message", params).then(function (evt) {
       if (open && open.roomId === roomId && evt && evt.rowid) {
         rememberEvent(evt);
         open.events[evt.rowid].shown = true;
@@ -836,7 +883,7 @@ function createApp(env) {
         markRead(data.k, !!data.force);
         break;
       case "send":
-        sendText(data.k, data.text);
+        sendText(data.k, data.text, data.re);
         break;
       case "react":
         react(data.k, data.i, data.key);

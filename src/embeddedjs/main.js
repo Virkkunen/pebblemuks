@@ -483,9 +483,10 @@ function measure(m) {
 	m._name = g.truncate(m.me ? "You" : m.s, fonts.b14, TEXT_W - timeW - 8);
 	m._lines = g.wrap(m.b, fonts.r18, TEXT_W, MAX_LINES);
 	m._react = m.r ? g.truncate(m.r, fonts.r18, TEXT_W) : "";
+	m._quote = m.q ? g.truncate(m.q, fonts.b14, TEXT_W - 8) : "";
 	// Only the wrapped lines are drawn; don't keep a second copy of the text.
-	m.b = m.r = m.s = undefined;
-	m._h = 17 + m._lines.length * 20 + (m._react ? 20 : 0) + 6;
+	m.b = m.r = m.s = m.q = undefined;
+	m._h = 17 + (m._quote ? 18 : 0) + m._lines.length * 20 + (m._react ? 20 : 0) + 6;
 }
 
 function olderRow(tl) {
@@ -729,6 +730,14 @@ function drawMessageBlock(m, y, focused) {
 		g.textRight(m.t, fonts.b14, theme.sub, TEXT_X + TEXT_W, y);
 	}
 	let ly = y + 17;
+	if (m._quote) {
+		// The message this one replies to: a bar in its sender's colour.
+		if (ly >= minY && ly <= maxY) {
+			g.fill(g.senderColor(m.qc), TEXT_X, ly + 1, 3, 14);
+			g.text(m._quote, fonts.b14, theme.sub, TEXT_X + 7, ly);
+		}
+		ly += 18;
+	}
 	for (const line of m._lines) {
 		if (ly >= minY && ly <= maxY) g.text(line, fonts.r18, theme.fg, TEXT_X, ly);
 		ly += 20;
@@ -738,34 +747,47 @@ function drawMessageBlock(m, y, focused) {
 
 // ---- menus ------------------------------------------------------------------
 
+// The message in focus, the target of replies and reactions.
+function focusedMessage() {
+	const tl = state.tl;
+	return tl ? tl.msgs[tl.focus] : null;
+}
+
+// Who a reply goes to, for menu titles.
+function replyLabel(m) {
+	return m.me ? "Reply to yourself" : "Reply to " + m._name;
+}
+
+// A send target: a reply to message `m`, or a new message when m is null.
+function target(m) {
+	return m ? { re: m.i, label: replyLabel(m), quote: (m.me ? "You" : m._name) + ": " + (m._lines[0] || ""), qc: m.c } : { re: null, label: "New message" };
+}
+
 function openActions() {
 	const tl = state.tl;
 	if (!tl) return;
-	state.menu = {
-		title: tl.name,
-		font: fonts.b18,
-		sel: 0,
-		items: [
-			{ label: "Voice reply", act: startVoice },
-			{ label: "Quick reply", act: openQuickReplies },
-			{ label: "React", act: openReactions },
-			{ label: "Mark as read", act: () => {
-				closeMenu();
-				link.send("read", { k: tl.k, force: 1 });
-			} },
-		],
-	};
+	const m = focusedMessage();
+	const items = [];
+	if (m) items.push({ label: replyLabel(m), act: () => openCompose(target(m)) });
+	items.push({ label: "New message", act: () => openCompose(target(null)) });
+	if (m) items.push({ label: "React", act: openReactions });
+	items.push({ label: "Mark as read", act: () => {
+		closeMenu();
+		link.send("read", { k: tl.k, force: 1 });
+	} });
+	state.menu = { title: tl.name, font: fonts.b18, sel: 0, items };
 	state.screen = "menu";
 	draw();
 }
 
-function openQuickReplies() {
-	const tl = state.tl;
+// What to send: dictation first, then the configured quick replies.
+function openCompose(to) {
 	state.menu = {
-		title: "Quick reply",
+		title: to.label,
 		font: fonts.b18,
 		sel: 0,
-		items: state.cfg.qr.map((text) => ({ label: text, act: () => sendText(text) })),
+		items: [{ label: "Speak\u2026", act: () => startVoice(to) }].concat(
+			state.cfg.qr.map((text) => ({ label: text, act: () => sendText(text, to) }))),
 	};
 	draw();
 }
@@ -860,14 +882,17 @@ function chooseMenu(index) {
 
 // ---- sending ----------------------------------------------------------------
 
-function sendText(text) {
+// Sends `text` as a new message, or as a reply when to.re is set.
+function sendText(text, to) {
 	const tl = state.tl;
 	if (!tl) return;
 	state.menu = null;
 	state.voice = null;
 	state.screen = "timeline";
-	toast("Sending\u2026", "info", 15000);
-	link.send("send", { k: tl.k, text });
+	toast(to && to.re !== null && to.re !== undefined ? "Sending reply\u2026" : "Sending\u2026", "info", 15000);
+	const data = { k: tl.k, text };
+	if (to && to.re !== null && to.re !== undefined) data.re = to.re;
+	link.send("send", data);
 	draw();
 }
 
@@ -890,8 +915,12 @@ function onResult(d) {
 let dictation = null;
 let voiceTimer = 0;
 
-function startVoice() {
+let voiceTarget = null;
+
+// Dictation for a reply (to.re set) or a new message.
+function startVoice(to) {
 	if (!state.tl) return;
+	voiceTarget = to;
 	state.menu = null;
 	state.screen = "timeline";
 	draw();
@@ -901,7 +930,7 @@ function startVoice() {
 				byteLength: 512,
 				onReadable() {
 					const text = (this.read() || "").trim();
-					if (text) showVoicePreview(text);
+					if (text) showVoicePreview(text, voiceTarget);
 					else requestDraw();
 				},
 				onError(status) {
@@ -919,9 +948,9 @@ function startVoice() {
 	}
 }
 
-function showVoicePreview(text) {
+function showVoicePreview(text, to) {
 	if (!state.tl) return;
-	state.voice = { text, start: Date.now() };
+	state.voice = { text, to, start: Date.now() };
 	state.screen = "voice";
 	if (voiceTimer) clearInterval(voiceTimer);
 	voiceTimer = setInterval(() => {
@@ -932,7 +961,7 @@ function showVoicePreview(text) {
 		}
 		if (Date.now() - v.start >= VOICE_DELAY) {
 			stopVoiceTimer();
-			sendText(v.text);
+			sendText(v.text, v.to);
 			return;
 		}
 		draw();
@@ -957,8 +986,18 @@ function drawVoice() {
 	const v = state.voice;
 	const f = Math.min(1, (Date.now() - v.start) / VOICE_DELAY);
 	const width = ROUND ? 186 : W - 16;
-	const lines = g.wrap(v.text, fonts.r24, width, ROUND ? 4 : 5);
-	const top = ROUND ? 48 : 34;
+	const to = v.to;
+	const replying = to && to.re !== null && to.re !== undefined;
+	const lines = g.wrap(v.text, fonts.r24, width, ROUND ? 3 : 4);
+	let top = ROUND ? 48 : 34;
+	// For a reply, show what is being replied to above the text.
+	if (replying) {
+		const qx = ROUND ? CX - 80 : 8;
+		const qw = ROUND ? 160 : W - 16;
+		g.fill(g.senderColor(to.qc), qx, top, 3, 16);
+		g.text(g.truncate(to.quote, fonts.b14, qw - 8), fonts.b14, theme.sub, qx + 7, top);
+		top += 24;
+	}
 	const bodyH = lines.length * 26;
 	let y = ROUND ? Math.max(top, CY - (bodyH >> 1) - 10) : top;
 	for (const line of lines) {
@@ -973,10 +1012,10 @@ function drawVoice() {
 	g.fill(theme.ok, barX, barY, Math.round(barW * f), 4);
 	g.textCentered("Back cancels \u2022 Select sends", fonts.b14, theme.sub, CX, barY + 10);
 	const left = Math.max(1, Math.ceil((VOICE_DELAY - (Date.now() - v.start)) / 1000));
-	drawHeader("Sending in " + left + "\u2026");
+	drawHeader((replying ? "Reply in " : "Sending in ") + left + "\u2026");
 	hit(0, 0, W, H, () => {
 		stopVoiceTimer();
-		sendText(v.text);
+		sendText(v.text, v.to);
 	});
 }
 
@@ -1024,7 +1063,7 @@ function press(button) {
 		case "voice":
 			if (button === "select") {
 				stopVoiceTimer();
-				sendText(state.voice.text);
+				sendText(state.voice.text, state.voice.to);
 				return;
 			}
 			if (button === "back") {
@@ -1053,7 +1092,7 @@ new Button({
 		if (recognizer === "long") {
 			// Hold Select in a room to start a voice reply right away; in the
 			// room list it switches between unread and all rooms.
-			if (state.screen === "timeline") startVoice();
+			if (state.screen === "timeline") startVoice(target(focusedMessage()));
 			else if (state.screen === "rooms") setView(!state.allRooms);
 			return;
 		}

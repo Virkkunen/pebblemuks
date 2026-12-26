@@ -7,8 +7,10 @@ A [gomuks](https://github.com/gomuks/gomuks) frontend for the Pebble Time 2 (eme
   An "All rooms" view lists every room by recent activity, 15 per page.
 - Timeline with the latest messages: sender in a colour, 24-hour time, plain
   text, `[image]`/`[file]` placeholders, reactions, applied edits.
-- Voice reply (dictation with a 3-second preview you can cancel), quick
-  replies, reactions and mark-as-read.
+- Reply to the selected message, or send a new message: by voice (dictation
+  with a 3-second preview you can cancel) or with a quick reply. Replies are
+  Matrix rich replies, and the timeline shows which message a reply answers.
+- Reactions and mark-as-read.
 - Reaching the bottom of a room sends a read receipt through gomuks.
 - Buzz and red backlight tint for new mentions, a tick and green tint when a
   message is sent (tints need the RGB backlight of the Pebble Time 2).

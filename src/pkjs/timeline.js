@@ -170,6 +170,23 @@ function reactionSummary(reactions, limit) {
   }).join("  ");
 }
 
+// The event a message replies to, unless it is only a thread fallback.
+function replyTargetId(evt) {
+  var rel = relationOf(eventContent(evt));
+  var inReply = rel["m.in_reply_to"];
+  if (!inReply || typeof inReply.event_id !== "string") return "";
+  if (rel.rel_type === "m.thread" && rel.is_falling_back) return "";
+  return inReply.event_id;
+}
+
+// Thread root of an event, so a reply to it stays in its thread.
+function threadRoot(evt) {
+  var rel = relationOf(eventContent(evt));
+  return rel.rel_type === "m.thread" && typeof rel.event_id === "string" ? rel.event_id : "";
+}
+
+var MAX_QUOTE_CHARS = 40;
+
 // Converts one event to the watch message record:
 //   i   event rowid (the id the watch refers back with)
 //   s   sender display name
@@ -178,7 +195,9 @@ function reactionSummary(reactions, limit) {
 //   b   body text
 //   me  1 for the user's own messages
 //   r   reaction summary
-// ctx: { ownUserId, names: {userId: displayname}, related: {rowid: event}, now }
+//   q   for replies, "Name: text" of the message replied to; qc its colour
+// ctx: { ownUserId, names: {userId: displayname}, related: {rowid: event},
+//        lookup(eventId) -> event, now }
 function toWatchMessage(evt, ctx) {
   ctx = ctx || {};
   var sender = evt.sender;
@@ -197,6 +216,20 @@ function toWatchMessage(evt, ctx) {
   if (sender && sender === ctx.ownUserId) msg.me = 1;
   var reactions = reactionSummary(evt.reactions);
   if (reactions) msg.r = reactions;
+  var targetId = replyTargetId(evt);
+  if (targetId) {
+    var target = ctx.lookup ? ctx.lookup(targetId) : null;
+    if (target) {
+      var targetName = target.sender === ctx.ownUserId ? "You" :
+        (ctx.names && ctx.names[target.sender]) || localpart(target.sender);
+      var targetText = eventText(target, targetName, ctx.related);
+      targetText = targetText === null ? "[message]" : cleanText(targetText).replace(/\s*\n\s*/g, " ");
+      msg.q = clip(targetName + ": " + targetText, MAX_QUOTE_CHARS);
+      msg.qc = userColorIndex(target.sender);
+    } else {
+      msg.q = "Reply to an older message";
+    }
+  }
   return msg;
 }
 
@@ -234,6 +267,8 @@ module.exports = {
   relationOf: relationOf,
   eventText: eventText,
   reactionSummary: reactionSummary,
+  replyTargetId: replyTargetId,
+  threadRoot: threadRoot,
   toWatchMessage: toWatchMessage,
   previewText: previewText,
   memberName: memberName,

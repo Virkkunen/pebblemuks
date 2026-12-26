@@ -1,9 +1,11 @@
 {
   "name": "pebblemuks",
   "author": "Virkkunen",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Gomuks frontend on Pebble Time 2 and Pebble Round 2.",
-  "keywords": ["pebble-app"],
+  "keywords": [
+    "pebble-app"
+  ],
   "private": true,
   "dependencies": {},
   "pebble": {
@@ -40,7 +42,14 @@
       "SEQ"
     ],
     "resources": {
-      "media": []
+      "media": [
+        {
+          "type": "bitmap",
+          "name": "MENU_ICON",
+          "file": "images/icon.png",
+          "menuIcon": true
+        }
+      ]
     }
   }
 }
