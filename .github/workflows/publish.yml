@@ -2,7 +2,7 @@ name: Build and Publish Pebble App
 
 on:
   push:
-    branches: [main, master]
+    branches: [master]
     tags: ["v*"]
   pull_request:
 
@@ -12,6 +12,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        env:
+          GIT_DEFAULT_HASH: sha256
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
