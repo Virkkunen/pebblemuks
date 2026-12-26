@@ -1,7 +1,7 @@
 {
   "name": "pebblemuks",
   "author": "Virkkunen",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Gomuks frontend on Pebble Time 2 and Pebble Round 2.",
   "keywords": ["pebble-app"],
   "private": true,

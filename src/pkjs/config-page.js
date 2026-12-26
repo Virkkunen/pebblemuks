@@ -77,7 +77,7 @@ function buildConfigHtml(settings, errors) {
     checkbox("showSilent", "Show muted rooms", settings.showSilent, "Rooms whose unread messages don't notify you (muted or mentions-only)") +
     checkbox("showLowPriority", "Show low priority rooms", settings.showLowPriority, "Low priority rooms always appear when they mention you") +
     '<label class="field" for="maxRooms">Maximum rooms on the watch</label>' +
-    '<input type="number" id="maxRooms" min="5" max="30" value="' + escapeHtml(settings.maxRooms) + '">' +
+    '<input type="number" id="maxRooms" min="5" max="20" value="' + escapeHtml(settings.maxRooms) + '">' +
     "<h2>Replies</h2>" +
     '<label class="field" for="quickReplies">Quick replies<small>One per line, up to 8</small></label>' +
     '<textarea id="quickReplies">' + escapeHtml(settings.quickReplies.join("\n")) + "</textarea>" +

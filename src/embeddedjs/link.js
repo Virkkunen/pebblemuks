@@ -12,8 +12,10 @@
 
 import Message from "pebble/message";
 
-const INBOX = 2048;
-const OUTBOX = 1024;
+// The phone splits lists into chunks that fit the inbox, so a small inbox
+// only means more, smaller messages.
+const INBOX = 1024;
+const OUTBOX = 768;
 const MAX_QUEUE = 12;
 
 const link = {

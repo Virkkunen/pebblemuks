@@ -2,9 +2,9 @@
 // shows. Rich HTML, avatars and media are dropped; media becomes a short
 // placeholder such as "[image]".
 
-var MAX_BODY_CHARS = 300;
+var MAX_BODY_CHARS = 200;
 var MAX_PREVIEW_CHARS = 80;
-var MAX_NAME_CHARS = 40;
+var MAX_NAME_CHARS = 32;
 var COLOR_COUNT = 10;
 var DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 

@@ -12,7 +12,7 @@ var LIMITS = {
   listItems: 8,
   listItemChars: 60,
   minRooms: 5,
-  maxRooms: 30,
+  maxRooms: 20,
 };
 
 var DEFAULTS = {
@@ -25,7 +25,7 @@ var DEFAULTS = {
   showSilent: false,
   showLowPriority: false,
   showFavourites: true,
-  maxRooms: 20,
+  maxRooms: 15,
   theme: "dark",
   vibe: true,
   tint: true,

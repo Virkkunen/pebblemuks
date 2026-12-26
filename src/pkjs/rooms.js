@@ -262,6 +262,27 @@ RoomStore.prototype.visibleRooms = function (settings) {
   return out.slice(0, settings.maxRooms);
 };
 
+// Every joined room, most recent activity first, low priority rooms last.
+// Returns one page so the watch never holds more than `count` rooms.
+RoomStore.prototype.allRooms = function (offset, count) {
+  var self = this;
+  var out = [];
+  Object.keys(this.rooms).forEach(function (id) {
+    var room = self.rooms[id];
+    if (!room.listed) return;
+    if (room.tombstone && self.rooms[room.tombstone]) return;
+    out.push(room);
+  });
+  out.sort(function (a, b) {
+    if (a.low !== b.low) return a.low ? 1 : -1;
+    if (a.ts !== b.ts) return b.ts - a.ts;
+    return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+  });
+  // Rooms may have gone away since the watch asked for this page.
+  if (offset >= out.length) offset = Math.max(0, out.length - count);
+  return { rooms: out.slice(offset, offset + count), offset: offset, more: out.length > offset + count };
+};
+
 function flagsOf(room) {
   return (room.fav ? FLAG_FAVOURITE : 0) |
     (room.dm ? FLAG_DM : 0) |
@@ -275,14 +296,14 @@ function toWatchRoom(room, key) {
   var count = room.nt > 0 ? room.nt : room.msg;
   var out = {
     k: key,
-    n: timeline.clip(room.name, 40),
+    n: timeline.clip(room.name, 32),
     u: Math.min(count, 999),
     h: Math.min(room.hl, 999),
     m: Math.min(room.msg, 999),
     f: flagsOf(room),
   };
   if (room.mu) out.x = 1;
-  if (room.preview) out.p = room.preview;
+  if (room.preview) out.p = timeline.clip(room.preview, 48);
   return out;
 }
 

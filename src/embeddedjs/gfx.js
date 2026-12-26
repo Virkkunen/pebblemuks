@@ -46,14 +46,14 @@ const PALETTES = {
 	dark: {
 		bg: 0x000000, fg: 0xFFFFFF, sub: 0xAAAAAA, line: 0x555555,
 		selBg: 0xFFFFFF, selFg: 0x000000, selSub: 0x555555,
-		live: 0x00FF00, silent: 0x555555,
+		silent: 0x555555,
 		// Brightened versions of the gomuks web sender colours.
 		senders: [0xFF5555, 0xFFAA55, 0xFFFF55, 0x55FF55, 0x55FFAA, 0x55FFFF, 0x55AAFF, 0xAAAAFF, 0xFF55FF, 0xFF55AA],
 	},
 	light: {
 		bg: 0xFFFFFF, fg: 0x000000, sub: 0x555555, line: 0xAAAAAA,
 		selBg: 0x000000, selFg: 0xFFFFFF, selSub: 0xAAAAAA,
-		live: 0x00AA00, silent: 0x555555,
+		silent: 0x555555,
 		// The gomuks web light-theme sender colours, mapped to the palette.
 		senders: [0xAA0000, 0xAA5500, 0x555500, 0x005500, 0x005555, 0x0055AA, 0x0000AA, 0x5500AA, 0xAA00AA, 0xAA0055],
 	},
@@ -63,6 +63,16 @@ const SHARED = {
 	mention: 0xFF0000, // unread pill when you are mentioned
 	unread: 0x5555AA, // muted blue unread pill
 	pillText: 0xFFFFFF,
+	// The title bar on every screen, the same in both themes: gomuks green
+	// (#00c853 in gomuks web) mapped to the watch palette, with black text,
+	// which reads better on it than white.
+	headerBg: 0x00AA55,
+	headerFg: 0x000000,
+	// Status dot colours, drawn with a black ring so they stand out on the
+	// green header. Live is blue so it doesn't blend into the green.
+	dotLive: 0x55AAFF,
+	dotSyncing: 0xFFFF00,
+	dotOffline: 0xFF0000,
 	syncing: 0xFFAA00,
 	offline: 0xFF0000,
 	ok: 0x00AA55,

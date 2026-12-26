@@ -67,8 +67,9 @@ The `--vnc` flag enables a VNC-based display backend that doesn't require X11.
 src/embeddedjs/   Watch app (Alloy). main.js screens and input, gfx.js drawing
                   helpers, link.js AppMessage link. Every module must be listed
                   in manifest.json, which also declares the FFI functions.
-src/c/            mdbl.c starts the JS machine (with FFI); backlight.c is the
-                  RGB backlight tint called from JS through Natives.
+src/c/            mdbl.c starts the JS machine (with FFI); native.c has the
+                  RGB backlight tint and pm_heap_free, called from JS through
+                  Natives.
 src/pkjs/         Phone side (PebbleKit JS, bundled by webpack 1: ES2015 only,
                   no async/await, spread or optional chaining).
 tools/            emulator-relay.mjs: lets the emulator log in to gomuks.
@@ -84,8 +85,11 @@ tools/            emulator-relay.mjs: lets the emulator log in to gomuks.
   the Alloy ready handshake); the watch then sends "hi".
 - Pebble's drawText() ignores the width argument and never clips: wrap or
   truncate with gfx.js first.
-- Explicit JS heap sizes in mdbl.c caused "memory full"; the default growing
-  heap is used.
+- Memory is the main constraint: about 30 kB of app heap is free with the app
+  running. Explicit JS heap sizes in mdbl.c caused "memory full"; the default
+  growing heap is used. Keep the watch's data small: one page of 15 rooms,
+  at most 25 messages per room, no room cache on the watch. main.js logs
+  "heap free" after room and timeline updates; check it after changes.
 - gomuks: the room list only arrives through `sync_complete` events, there is
   no room list RPC. `send_complete` reports success with `error: null` and a
   real `$` event ID while `send_error` still reads "not sent".

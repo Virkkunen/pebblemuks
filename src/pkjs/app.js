@@ -5,15 +5,18 @@
 // Phone -> watch message types (TYPE key; DATA is JSON):
 //   cfg    {theme, vibe, tint, qr: [quick replies], re: [reactions]}
 //   st     {c: 0 offline | 1 syncing | 2 live, m: text, e: "setup"|"auth"|"server"|""}
-//   rooms  batch of room records (see rooms.toWatchRoom)
+//   rooms  batch of room records (see rooms.toWatchRoom); ok: first sync done,
+//          all: 1 for the all-rooms view, off: index of the first room sent,
+//          more: there are rooms after this page
 //   tl     batch of messages for room k; o: "r" replace, "o" older, "n" new; more: has older
 //   upd    {k, m: message} replaces message m.i
 //   tle    {k, m: error text} the timeline couldn't load
 //   res    {w: "send"|"react"|"read", ok, m: error text}
 //   alert  {k, n: room name} a new mention arrived
 // Watch -> phone:
-//   hi {in: inbox bytes}, open {k}, close {}, older {k}, read {k, force},
-//   send {k, text}, react {k, i, key}, rooms {}
+//   hi {in: inbox bytes, all, off}, open {k}, close {}, older {k},
+//   read {k, force}, send {k, text}, react {k, i, key}, rooms {all, off},
+//   k {SEQ} acknowledges a phone message
 
 var Settings = require("./settings");
 var ConfigPage = require("./config-page");
@@ -24,9 +27,15 @@ var WatchLink = require("./watchlink").WatchLink;
 
 var CACHE_KEY = "pm.cache";
 var READY_KEY = "15025"; // Alloy's PebbleKit JS ready handshake (pebble/message)
+// The all-rooms view is sent one page at a time; the watch never holds more.
+var ALL_PAGE = 15;
 var PAGE_LIMIT = 20;
 var MIN_MESSAGES = 8;
 var MAX_PAGES = 3;
+// The watch keeps few messages in memory: the newest 15 on open, 10 more per
+// "older" request.
+var OPEN_MESSAGES = 15;
+var OLDER_MESSAGES = 10;
 var SEND_TIMEOUT = 30000;
 var ROOMS_DEBOUNCE = 300;
 var CACHE_DEBOUNCE = 3000;
@@ -70,6 +79,9 @@ function createApp(env) {
   var pendingSends = {}; // rowid -> {kind, timer, key}
   var finishedSends = {}; // rowid -> error text or "" (send_complete before the response)
   var lastRoomsJson = "";
+  // Which room list the watch shows: unread rooms (+ favourites) or one
+  // page of all rooms, starting at `offset`.
+  var view = { all: false, offset: 0 };
   var roomsTimer = null;
   var cacheTimer = null;
   var lastHighlights = {};
@@ -126,9 +138,21 @@ function createApp(env) {
   // ---- room list ----------------------------------------------------------
 
   function roomList() {
-    return store.visibleRooms(settings).map(function (room) {
-      return rooms.toWatchRoom(room, keyFor(room.id));
-    });
+    var result = view.all ? store.allRooms(view.offset, ALL_PAGE) : { rooms: store.visibleRooms(settings), offset: 0, more: false };
+    view.offset = result.offset;
+    return {
+      more: result.more,
+      offset: result.offset,
+      items: result.rooms.map(function (room) {
+        return rooms.toWatchRoom(room, keyFor(room.id));
+      }),
+    };
+  }
+
+  function setView(data) {
+    if (data.all !== undefined) view.all = !!data.all;
+    var offset = parseInt(data.off, 10);
+    view.offset = isNaN(offset) || offset < 0 ? 0 : offset;
   }
 
   // Before the first sync finishes the list may be incomplete, so it is only
@@ -137,12 +161,12 @@ function createApp(env) {
     if (!watchReady) return;
     if (!consistent && !force) return;
     var list = roomList();
-    var json = (consistent ? "1" : "0") + JSON.stringify(list);
+    var json = (consistent ? "1" : "0") + (view.all ? "a" + list.offset : "u") + (list.more ? "+" : "") + JSON.stringify(list.items);
     if (!force && json === lastRoomsJson) return;
     lastRoomsJson = json;
     // ok: 0 while the first sync is still running, so an empty list isn't
     // shown as "all caught up".
-    link.sendBatch("rooms", { ok: consistent ? 1 : 0 }, list, { key: "rooms" });
+    link.sendBatch("rooms", { ok: consistent ? 1 : 0, all: view.all ? 1 : 0, off: list.offset, more: list.more ? 1 : 0 }, list.items, { key: "rooms" });
   }
 
   function scheduleRooms() {
@@ -346,7 +370,10 @@ function createApp(env) {
     return step();
   }
 
-  function convertPage(page) {
+  // Converts a page (newest first) to watch messages, oldest first, keeping
+  // only the newest `max`. Returns {msgs, oldest, cut}: oldest is the timeline
+  // position to continue from, cut is true when messages were left out.
+  function convertPage(page, max) {
     Object.keys(page.related).forEach(function (rowid) {
       open.related[rowid] = page.related[rowid];
     });
@@ -356,18 +383,24 @@ function createApp(env) {
     });
     var ctx = convertContext();
     var msgs = [];
-    // Pagination returns newest first; the watch wants oldest first.
-    for (var i = page.events.length - 1; i >= 0; i--) {
+    var oldest = page.oldest;
+    var cut = false;
+    for (var i = 0; i < page.events.length; i++) {
       var evt = page.events[i];
-      rememberEvent(evt);
       trackNewest(evt);
       var msg = timeline.toWatchMessage(evt, ctx);
-      if (msg) {
-        open.events[evt.rowid].shown = true;
-        msgs.push(msg);
+      if (!msg) continue;
+      if (msgs.length >= max) {
+        cut = true;
+        break;
       }
+      rememberEvent(evt);
+      open.events[evt.rowid].shown = true;
+      msgs.push(msg);
+      if (evt.timeline_rowid) oldest = evt.timeline_rowid;
     }
-    return msgs;
+    msgs.reverse();
+    return { msgs: msgs, oldest: cut ? oldest : page.oldest, cut: cut };
   }
 
   function openRoom(k) {
@@ -398,10 +431,10 @@ function createApp(env) {
       });
     }).then(function (page) {
       if (!page || !open || open.generation !== gen) return;
-      open.oldest = page.oldest;
-      open.hasMore = page.hasMore;
-      var msgs = convertPage(page);
-      link.sendBatch("tl", { k: k, o: "r", more: page.hasMore ? 1 : 0 }, msgs, { key: "tl" });
+      var res = convertPage(page, OPEN_MESSAGES);
+      open.oldest = res.oldest;
+      open.hasMore = page.hasMore || res.cut;
+      link.sendBatch("tl", { k: k, o: "r", more: open.hasMore ? 1 : 0 }, res.msgs, { key: "tl" });
     }).catch(function (err) {
       log("open room failed: " + err.message);
       if (open && open.generation === gen) link.send("tle", { k: k, m: "Couldn't load messages" });
@@ -423,10 +456,10 @@ function createApp(env) {
     }).then(function (page) {
       if (!open || open.generation !== gen) return;
       open.loadingOlder = false;
-      open.oldest = page.oldest;
-      open.hasMore = page.hasMore;
-      var msgs = convertPage(page);
-      link.sendBatch("tl", { k: k, o: "o", more: page.hasMore ? 1 : 0 }, msgs);
+      var res = convertPage(page, OLDER_MESSAGES);
+      open.oldest = res.oldest;
+      open.hasMore = page.hasMore || res.cut;
+      link.sendBatch("tl", { k: k, o: "o", more: open.hasMore ? 1 : 0 }, res.msgs);
     }).catch(function (err) {
       if (open && open.generation === gen) open.loadingOlder = false;
       log("load older failed: " + err.message);
@@ -783,6 +816,7 @@ function createApp(env) {
         open = null;
         link.reset();
         link.setInboxSize(data.in);
+        setView(data);
         lastRoomsJson = "";
         sendConfig();
         sendStatus();
@@ -808,6 +842,7 @@ function createApp(env) {
         react(data.k, data.i, data.key);
         break;
       case "rooms":
+        setView(data);
         pushRooms(true);
         break;
       default:

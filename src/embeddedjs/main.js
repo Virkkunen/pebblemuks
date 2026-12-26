@@ -16,7 +16,10 @@ const { render, fonts, theme, W, H, ROUND, CX, CY } = g;
 
 const FLAG_FAV = 1;
 const FLAG_SILENT = 4;
-const MAX_MESSAGES = 40;
+// Messages kept in memory for the open room. The phone sends 15 on open and
+// 10 per "older" request; anything beyond this is dropped from the far end.
+const MAX_MESSAGES = 25;
+const MAX_LINES = 8;
 const VOICE_DELAY = 3000;
 const TINT_RESET = 5000;
 const TINT_MENTION = 0xFF0000;
@@ -34,9 +37,12 @@ const state = {
 	cfg: loadJSON("pm.cfg", DEFAULT_CFG),
 	status: null,
 	phone: !!watch.connected.pebblekit,
-	rooms: loadJSON("pm.rooms", []),
+	allRooms: !!loadJSON("pm.view", { all: false }).all,
+	roomOffset: 0,
+	rooms: [],
+	moreRooms: false,
 	roomsOk: false,
-	roomsCached: true,
+	roomsLoading: false,
 	sel: 0,
 	first: 0,
 	screen: "rooms",
@@ -64,6 +70,15 @@ function saveJSON(key, value) {
 		localStorage.setItem(key, JSON.stringify(value));
 	} catch (e) {
 		console.log("save failed " + key);
+	}
+}
+
+// Logs the free app heap (JS engine, message buffers and UI share 128 kB).
+function logHeap(what) {
+	try {
+		if (typeof Natives !== "undefined") console.log("heap free " + Natives.pm_heap_free() + " after " + what);
+	} catch (e) {
+		// FFI not available
 	}
 }
 
@@ -129,29 +144,36 @@ function draw() {
 }
 
 function statusColor() {
-	if (!state.phone) return theme.offline;
+	if (!state.phone) return theme.dotOffline;
 	const c = state.status?.c;
-	if (c === 2) return theme.live;
-	if (c === 0) return theme.offline;
-	return theme.syncing;
+	if (c === 2) return theme.dotLive;
+	if (c === 0) return theme.dotOffline;
+	return theme.dotSyncing;
 }
 
 function hit(x, y, w, h, action) {
 	state.hits.push({ x, y, w, h, action });
 }
 
-// Rect: title on the left, status dot on the right. Round: dot at the top.
+const HEADER_H = ROUND ? 40 : 25;
+
+// The connection dot: a coloured fill inside a black ring.
+function statusDot(cx, cy, r) {
+	g.dot(theme.black, cx, cy, r + 1);
+	g.dot(statusColor(), cx, cy, r);
+}
+
+// A coloured title bar. Rect: title on the left, status dot on the right.
+// Round: a cap at the top with the dot above the centred title.
 function drawHeader(title) {
+	g.fill(theme.headerBg, 0, 0, W, HEADER_H);
 	if (ROUND) {
-		g.fill(theme.bg, 0, 0, W, 40);
-		g.dot(statusColor(), CX, 9, 4);
-		if (title) g.textCentered(g.truncate(title, fonts.b18, 124), fonts.b18, theme.fg, CX, 15);
+		statusDot(CX, 9, 4);
+		if (title) g.textCentered(g.truncate(title, fonts.b18, 124), fonts.b18, theme.headerFg, CX, 15);
 		return;
 	}
-	g.fill(theme.bg, 0, 0, W, 25);
-	g.text(g.truncate(title, fonts.b18, W - 30), fonts.b18, theme.fg, 6, 2);
-	g.dot(statusColor(), W - 12, 12, 5);
-	g.hline(theme.line, 0, 24, W);
+	g.text(g.truncate(title, fonts.b18, W - 30), fonts.b18, theme.headerFg, 6, 2);
+	statusDot(W - 12, 12, 5);
 }
 
 // Title plus a wrapped explanation, centred on screen.
@@ -183,7 +205,7 @@ function statusInfo() {
 function bannerText() {
 	if (!state.phone) return "No phone connection";
 	const s = state.status;
-	if (!s || s.c === 2) return state.roomsCached && state.rooms.length ? "Connecting\u2026" : "";
+	if (!s || s.c === 2) return "";
 	if (s.e === "auth") return "Wrong gomuks password";
 	if (s.e === "server") return "gomuks needs attention";
 	if (s.c === 1) return "Syncing\u2026";
@@ -239,10 +261,80 @@ function roomPreview(room) {
 	return room.f & FLAG_FAV ? "Favourite" : "";
 }
 
+// The room list has two views: unread rooms (plus favourites), and all rooms
+// by recent activity, one page of ROOM_PAGE at a time so the watch never holds
+// more than that. Action rows around the list switch views or pages.
+const ROOM_PAGE = 15;
+
+function viewTitle() {
+	if (!state.allRooms) return "Unread";
+	if (!state.roomOffset && !state.moreRooms) return "All rooms";
+	const first = state.roomOffset + 1;
+	return "All rooms " + first + "\u2013" + (state.roomOffset + state.rooms.length);
+}
+
+// Rooms plus the action rows around them. Returns {items, first}: first is
+// the index of the first room.
+function listItems() {
+	const items = [];
+	if (state.allRooms && state.roomOffset > 0) items.push({ act: "prev", n: "Previous rooms" });
+	const first = items.length;
+	for (const room of state.rooms) items.push(room);
+	if (state.allRooms) {
+		if (state.moreRooms) items.push({ act: "more", n: "More rooms" });
+		items.push({ act: "unread", n: "Unread only" });
+	} else if (state.rooms.length) {
+		items.push({ act: "all", n: "All rooms" });
+	}
+	return { items, first };
+}
+
+function requestRooms() {
+	state.roomsLoading = true;
+	link.send("rooms", { all: state.allRooms ? 1 : 0, off: state.roomOffset }, true);
+	saveJSON("pm.view", { all: state.allRooms });
+}
+
+function setView(all) {
+	state.allRooms = all;
+	state.roomOffset = 0;
+	state.rooms = [];
+	state.sel = 0;
+	state.first = 0;
+	requestRooms();
+	draw();
+}
+
+// Replaces the current page with the next or previous one.
+function turnPage(dir) {
+	state.roomOffset = Math.max(0, state.roomOffset + dir * ROOM_PAGE);
+	state.rooms = [];
+	state.pageDir = dir;
+	state.sel = 0;
+	state.first = 0;
+	requestRooms();
+	draw();
+}
+
+function chooseRoom(index) {
+	const item = listItems().items[index];
+	if (!item) return;
+	state.sel = index;
+	if (item.act === "all") setView(true);
+	else if (item.act === "unread") setView(false);
+	else if (item.act === "more") turnPage(1);
+	else if (item.act === "prev") turnPage(-1);
+	else openRoom(item);
+}
+
 function drawRooms() {
 	if (!state.rooms.length) {
-		drawHeader(ROUND ? "" : "Rooms");
-		if (state.roomsOk && state.phone) drawMessage("All caught up", "No unread rooms.");
+		drawHeader(viewTitle());
+		if (state.roomsLoading && state.phone && state.status?.c === 2) drawMessage("Loading\u2026", "", HEADER_H);
+		else if (state.roomsOk && state.phone && !state.allRooms) {
+			drawMessage("All caught up", "No unread rooms. Press Select to see all rooms.", HEADER_H);
+			hit(0, HEADER_H, W, H - HEADER_H, () => setView(true));
+		} else if (state.roomsOk && state.phone) drawMessage("No rooms", "", HEADER_H);
 		else drawMessage(...statusInfo());
 		return;
 	}
@@ -255,28 +347,33 @@ const ROW_H = 46;
 const LIST_TOP = 25;
 
 function drawRoomsRect() {
-	const rooms = state.rooms;
+	const { items } = listItems();
 	const visible = Math.max(1, Math.floor((H - LIST_TOP) / ROW_H));
+	state.sel = Math.min(state.sel, items.length - 1);
 	if (state.sel < state.first) state.first = state.sel;
 	if (state.sel >= state.first + visible) state.first = state.sel - visible + 1;
-	state.first = Math.max(0, Math.min(state.first, Math.max(0, rooms.length - visible)));
+	state.first = Math.max(0, Math.min(state.first, Math.max(0, items.length - visible)));
 	let y = LIST_TOP;
-	for (let i = state.first; i < rooms.length && y < H; i++, y += ROW_H) {
-		const room = rooms[i];
+	for (let i = state.first; i < items.length && y < H; i++, y += ROW_H) {
+		const item = items[i];
 		const selected = i === state.sel;
 		const fg = selected ? theme.selFg : theme.fg;
 		const sub = selected ? theme.selSub : theme.sub;
 		if (selected) g.fill(theme.selBg, 0, y, W, ROW_H);
-		const pill = roomPill(room);
+		const index = i;
+		hit(0, y, W, ROW_H, () => chooseRoom(index));
+		if (item.act) {
+			g.textCentered(item.n, fonts.b18, selected ? theme.selFg : theme.headerBg, CX, y + 13);
+			continue;
+		}
+		const pill = roomPill(item);
 		const pw = pill ? g.pillWidth(pill.label) : 0;
 		if (pill) g.pill(pill.label, pill.color, W - 6 - pw, y + 5);
-		g.text(g.truncate(room.n, fonts.b18, W - 12 - (pw ? pw + 6 : 0)), fonts.b18, fg, 6, y + 3);
-		g.text(g.truncate(roomPreview(room), fonts.r18, W - 12), fonts.r18, sub, 6, y + 23);
+		g.text(g.truncate(item.n, fonts.b18, W - 12 - (pw ? pw + 6 : 0)), fonts.b18, fg, 6, y + 3);
+		g.text(g.truncate(roomPreview(item), fonts.r18, W - 12), fonts.r18, sub, 6, y + 23);
 		if (!selected && i + 1 !== state.sel) g.hline(theme.line, 6, y + ROW_H - 1, W - 12);
-		const index = i;
-		hit(0, y, W, ROW_H, () => openRoom(index));
 	}
-	drawHeader("Rooms");
+	drawHeader(viewTitle());
 }
 
 // Round: the selected room sits large in the middle; its neighbours get
@@ -285,56 +382,60 @@ const FOCUS_H = 68;
 const SMALL_H = 34;
 
 function drawRoomsRound() {
-	const rooms = state.rooms;
+	const { items } = listItems();
+	state.sel = Math.min(state.sel, items.length - 1);
 	const top = CY - (FOCUS_H >> 1);
-	const room = rooms[state.sel];
+	const item = items[state.sel];
 	g.fill(theme.selBg, 0, top, W, FOCUS_H);
-	const nameW = g.bandWidth(top + 6, 26, 14);
-	g.textCentered(g.truncate(room.n, fonts.b24, nameW), fonts.b24, theme.selFg, CX, top + 6);
-	const pill = roomPill(room);
-	const pw = pill ? g.pillWidth(pill.label) : 0;
-	const lineW = g.bandWidth(top + 40, 20, 18);
-	const preview = g.truncate(roomPreview(room), fonts.r18, lineW - (pw ? pw + 6 : 0));
-	const groupW = pw + (pw && preview ? 6 : 0) + g.textWidth(preview, fonts.r18);
-	let x = CX - (groupW >> 1);
-	if (pill) {
-		g.pill(pill.label, pill.color, x, top + 42);
-		x += pw + 6;
-	}
-	g.text(preview, fonts.r18, theme.selSub, x, top + 39);
 	const selIndex = state.sel;
-	hit(0, top, W, FOCUS_H, () => openRoom(selIndex));
+	hit(0, top, W, FOCUS_H, () => chooseRoom(selIndex));
+	if (item.act) {
+		g.textCentered(item.n, fonts.b24, theme.selFg, CX, top + 20);
+	} else {
+		const nameW = g.bandWidth(top + 6, 26, 14);
+		g.textCentered(g.truncate(item.n, fonts.b24, nameW), fonts.b24, theme.selFg, CX, top + 6);
+		const pill = roomPill(item);
+		const pw = pill ? g.pillWidth(pill.label) : 0;
+		const lineW = g.bandWidth(top + 40, 20, 18);
+		const preview = g.truncate(roomPreview(item), fonts.r18, lineW - (pw ? pw + 6 : 0));
+		const groupW = pw + (pw && preview ? 6 : 0) + g.textWidth(preview, fonts.r18);
+		let x = CX - (groupW >> 1);
+		if (pill) {
+			g.pill(pill.label, pill.color, x, top + 42);
+			x += pw + 6;
+		}
+		g.text(preview, fonts.r18, theme.selSub, x, top + 39);
+	}
 
 	let y = top;
-	for (let i = state.sel - 1; i >= 0 && y > 14; i--) {
+	for (let i = state.sel - 1; i >= 0 && y > HEADER_H; i--) {
 		y -= SMALL_H;
-		drawSmallRoom(rooms[i], i, y, state.sel - i);
+		drawSmallRoom(items[i], i, y, state.sel - i);
 	}
 	y = top + FOCUS_H;
-	for (let i = state.sel + 1; i < rooms.length && y < H - 14; i++, y += SMALL_H) {
-		drawSmallRoom(rooms[i], i, y, i - state.sel);
+	for (let i = state.sel + 1; i < items.length && y < H - 14; i++, y += SMALL_H) {
+		drawSmallRoom(items[i], i, y, i - state.sel);
 	}
-	g.fill(theme.bg, 0, 0, W, 20);
-	g.dot(statusColor(), CX, 9, 4);
+	drawHeader(viewTitle());
 }
 
-function drawSmallRoom(room, index, y, distance) {
+function drawSmallRoom(item, index, y, distance) {
 	const font = distance === 1 ? fonts.b18 : fonts.r18;
-	const color = distance === 1 ? theme.fg : theme.sub;
-	const pill = roomPill(room);
+	const color = item.act ? theme.headerBg : distance === 1 ? theme.fg : theme.sub;
+	const pill = item.act ? null : roomPill(item);
 	const pw = pill ? g.pillWidth(pill.label) : 0;
 	const avail = g.bandWidth(y + 6, 22, 16);
 	if (avail < 40) return;
-	const name = g.truncate(room.n, font, avail - (pw ? pw + 6 : 0));
+	const name = g.truncate(item.n, font, avail - (pw ? pw + 6 : 0));
 	const groupW = g.textWidth(name, font) + (pw ? pw + 6 : 0);
 	const x = CX - (groupW >> 1);
 	g.text(name, font, color, x, y + 7);
 	if (pill) g.pill(pill.label, pill.color, x + groupW - pw, y + 9);
-	hit(0, y, W, SMALL_H, () => openRoom(index));
+	hit(0, y, W, SMALL_H, () => chooseRoom(index));
 }
 
 function moveRoom(delta) {
-	const n = state.rooms.length;
+	const n = listItems().items.length;
 	if (!n) return;
 	state.sel = Math.max(0, Math.min(n - 1, state.sel + delta));
 }
@@ -349,10 +450,8 @@ const TEXT_W = TL.w - (ROUND ? 10 : 13);
 const VIEW_H = TL.bottom - TL.top;
 const OLDER_H = 22;
 
-function openRoom(index) {
-	const room = state.rooms[index];
+function openRoom(room) {
 	if (!room) return;
-	state.sel = index;
 	state.tl = {
 		k: room.k,
 		name: room.n,
@@ -382,13 +481,15 @@ function measure(m) {
 	if (m._h) return;
 	const timeW = g.textWidth(m.t, fonts.b14);
 	m._name = g.truncate(m.me ? "You" : m.s, fonts.b14, TEXT_W - timeW - 8);
-	m._lines = g.wrap(m.b, fonts.r18, TEXT_W, 14);
+	m._lines = g.wrap(m.b, fonts.r18, TEXT_W, MAX_LINES);
 	m._react = m.r ? g.truncate(m.r, fonts.r18, TEXT_W) : "";
+	// Only the wrapped lines are drawn; don't keep a second copy of the text.
+	m.b = m.r = m.s = undefined;
 	m._h = 17 + m._lines.length * 20 + (m._react ? 20 : 0) + 6;
 }
 
 function olderRow(tl) {
-	return tl.loadingOlder || (tl.more && tl.msgs.length >= MAX_MESSAGES) ? OLDER_H : 0;
+	return tl.loadingOlder || (tl.more && (tl.msgs.length >= MAX_MESSAGES || heapFree() <= 2 * LOW_HEAP)) ? OLDER_H : 0;
 }
 
 // Positions every message; returns the total content height.
@@ -452,7 +553,7 @@ function scrollTimeline(dir) {
 		else if (tl.focus > 0) {
 			tl.focus--;
 			showMessage(tl, tl.focus, "bottom");
-		} else if (tl.more && !tl.loadingOlder && tl.msgs.length < MAX_MESSAGES) {
+		} else if (tl.more && !tl.loadingOlder && tl.msgs.length < MAX_MESSAGES && heapFree() > 2 * LOW_HEAP) {
 			tl.loadingOlder = true;
 			tl.sc = 0;
 			link.send("older", { k: tl.k }, true);
@@ -471,6 +572,39 @@ function scrollTimeline(dir) {
 	}
 	clampScroll(tl);
 	maybeMarkRead(tl);
+}
+
+// Free app heap below which the open room drops messages furthest from the
+// one in focus. The compiled app itself is loaded into RAM, so the headroom
+// for data is only a few tens of kB.
+const LOW_HEAP = 8 * 1024;
+
+function heapFree() {
+	try {
+		return typeof Natives !== "undefined" ? Natives.pm_heap_free() : 1e6;
+	} catch (e) {
+		return 1e6;
+	}
+}
+
+function trimForMemory(tl) {
+	let dropped = false;
+	while (tl.msgs.length > 6 && heapFree() < LOW_HEAP) {
+		layout(tl);
+		if (tl.focus >= tl.msgs.length / 2) {
+			const removed = tl.msgs.shift();
+			tl.sc -= removed._h || 0;
+			tl.focus--;
+		} else {
+			tl.msgs.pop();
+		}
+		dropped = true;
+	}
+	if (dropped) {
+		tl.more = true;
+		clampScroll(tl);
+		logHeap("trimming to " + tl.msgs.length + " messages");
+	}
 }
 
 function onTimeline(d) {
@@ -518,6 +652,9 @@ function onTimeline(d) {
 			clampScroll(tl);
 		}
 	}
+	layout(tl);
+	trimForMemory(tl);
+	logHeap("timeline " + tl.msgs.length);
 	requestDraw();
 }
 
@@ -642,7 +779,7 @@ function openReactions() {
 		return;
 	}
 	state.menu = {
-		title: "React to " + (m.me ? "your message" : m.s),
+		title: "React to " + (m.me ? "your message" : m._name),
 		font: fonts.r24,
 		sel: 0,
 		items: state.cfg.re.map((key) => ({ label: key, act: () => {
@@ -851,8 +988,9 @@ function press(button) {
 			if (button === "up") moveRoom(-1);
 			else if (button === "down") moveRoom(1);
 			else if (button === "select") {
-				if (state.rooms.length) openRoom(state.sel);
-				else link.send("rooms", {}, true);
+				if (listItems().items.length) chooseRoom(state.sel);
+				else if (state.roomsOk && !state.allRooms) setView(true);
+				else requestRooms();
 				return;
 			} else if (button === "back") {
 				if (typeof watch.exit === "function") watch.exit();
@@ -913,8 +1051,10 @@ new Button({
 	onPush(down, type, recognizer) {
 		if (!down) return;
 		if (recognizer === "long") {
-			// Hold Select in a room to start a voice reply right away.
+			// Hold Select in a room to start a voice reply right away; in the
+			// room list it switches between unread and all rooms.
 			if (state.screen === "timeline") startVoice();
+			else if (state.screen === "rooms") setView(!state.allRooms);
 			return;
 		}
 		press("select");
@@ -986,22 +1126,43 @@ try {
 
 // ---- phone messages ---------------------------------------------------------
 
+// Greets a (new) PebbleKit JS session with what the watch wants to show.
+function sayHello() {
+	link.lastSeq = -1;
+	link.send("hi", { in: link.inbox, all: state.allRooms ? 1 : 0, off: state.roomOffset }, true);
+}
+
+// Older versions cached the room list on the watch; the phone keeps it now.
+try {
+	localStorage.removeItem("pm.rooms");
+} catch (e) {
+	// nothing stored
+}
+
 function onRooms(d) {
 	const list = Array.isArray(d.m) ? d.m : [];
+	// A list for the other view arrived after the user switched: ignore it.
+	if (!!d.all !== state.allRooms) return;
+	state.roomsLoading = false;
+	state.moreRooms = !!d.more;
+	if (state.allRooms && typeof d.off === "number") state.roomOffset = d.off;
 	// Before its first sync the phone may have nothing; keep showing the
 	// rooms cached from the last session until it does.
 	if (!d.ok && !list.length && state.rooms.length) {
 		requestDraw();
 		return;
 	}
-	const prevKey = state.rooms[state.sel]?.k;
+	const prevKey = listItems().items[state.sel]?.k;
 	state.rooms = list;
 	state.roomsOk = !!d.ok;
-	state.roomsCached = false;
 	const at = state.rooms.findIndex((r) => r.k === prevKey);
-	state.sel = at >= 0 ? at : Math.max(0, Math.min(state.sel, state.rooms.length - 1));
+	const { items, first } = listItems();
+	if (at >= 0) state.sel = first + at;
+	else if (state.pageDir) state.sel = state.pageDir > 0 ? first : first + state.rooms.length - 1;
+	state.pageDir = 0;
+	state.sel = Math.max(0, Math.min(state.sel, items.length - 1));
+	logHeap("rooms " + state.rooms.length);
 	if (state.roomsOk) {
-		saveJSON("pm.rooms", state.rooms.slice(0, 20));
 		if (!state.flashed) {
 			state.flashed = true;
 			if (state.rooms.some((r) => r.h > 0)) tint(TINT_MENTION);
@@ -1050,8 +1211,7 @@ function onConfig(d) {
 
 link.start({
 	onReady() {
-		link.lastSeq = -1;
-		link.send("hi", { in: link.inbox });
+		sayHello();
 		if (state.tl) link.send("open", { k: state.tl.k }, true);
 	},
 	onMessage(type, d) {
@@ -1082,8 +1242,7 @@ watch.addEventListener("connected", () => {
 	// A reconnect starts a fresh PebbleKit JS on the phone, which needs to
 	// hear from the watch again.
 	if (state.phone && !was) {
-		link.lastSeq = -1;
-		link.send("hi", { in: link.inbox }, true);
+		sayHello();
 		if (state.tl) link.send("open", { k: state.tl.k }, true);
 	}
 	requestDraw();

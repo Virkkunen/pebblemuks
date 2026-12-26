@@ -12,16 +12,22 @@
 	},
 	"ffi": {
 		"sources": [
-			"./backlight.c"
+			"./native.c"
 		],
 		"functions": {
 			"pm_backlight_flash": {
-				"arguments": [ "uint32_t" ],
+				"arguments": [
+					"uint32_t"
+				],
 				"returns": "int32_t"
 			},
 			"pm_backlight_reset": {
 				"arguments": [],
 				"returns": "void"
+			},
+			"pm_heap_free": {
+				"arguments": [],
+				"returns": "int32_t"
 			}
 		}
 	}
