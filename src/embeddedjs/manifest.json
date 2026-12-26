@@ -1,0 +1,28 @@
+{
+	"include": [
+		"$(MODDABLE)/examples/manifest_mod.json",
+		"$(MODDABLE)/examples/manifest_typings.json"
+	],
+	"modules": {
+		"*": [
+			"./main",
+			"./gfx",
+			"./link"
+		]
+	},
+	"ffi": {
+		"sources": [
+			"./backlight.c"
+		],
+		"functions": {
+			"pm_backlight_flash": {
+				"arguments": [ "uint32_t" ],
+				"returns": "int32_t"
+			},
+			"pm_backlight_reset": {
+				"arguments": [],
+				"returns": "void"
+			}
+		}
+	}
+}

@@ -1,0 +1,9 @@
+build/
+src/c/mc.ffi.c
+node_modules/
+__MACOSX/
+.lock-waf*
+.scratch/
+screenshot.*.png
+*.pyc
+.DS_Store

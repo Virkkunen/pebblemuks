@@ -1,0 +1,46 @@
+{
+  "name": "pebblemuks",
+  "author": "Virkkunen",
+  "version": "0.1.0",
+  "description": "Gomuks frontend on Pebble Time 2 and Pebble Round 2.",
+  "keywords": ["pebble-app"],
+  "private": true,
+  "dependencies": {},
+  "pebble": {
+    "displayName": "pebblemuks",
+    "uuid": "449b8b22-74ec-4d53-8415-855ebc3f1710",
+    "projectType": "moddable",
+    "sdkVersion": "3",
+    "enableMultiJS": true,
+    "targetPlatforms": [
+      "emery",
+      "gabbro"
+    ],
+    "watchapp": {
+      "watchface": false
+    },
+    "capabilities": [
+      "configurable"
+    ],
+    "usesPermissions": [
+      {
+        "name": "Internet",
+        "reason": "To reach your gomuks server when it is on the internet",
+        "required": true
+      },
+      {
+        "name": "LocalNetwork",
+        "reason": "To reach your gomuks server when it is on your home network",
+        "required": true
+      }
+    ],
+    "messageKeys": [
+      "TYPE",
+      "DATA",
+      "SEQ"
+    ],
+    "resources": {
+      "media": []
+    }
+  }
+}
