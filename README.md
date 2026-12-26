@@ -1,5 +1,10 @@
 # pebblemuks
 
+![emery_screen](resources/screens/emery/emery_1.png)
+![emery_screen](resources/screens/emery/emery_2.png)
+![emery_screen](resources/screens/emery/emery_3.png)
+![emery_screen](resources/screens/emery/emery_5.png)
+
 A [gomuks](https://github.com/gomuks/gomuks) frontend for the Pebble Time 2 (emery) and Pebble Round 2 (gabbro)
 
 - Room list with unread rooms first (mentions on top, red pill), plus
